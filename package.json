@@ -50,9 +50,12 @@
     "persistent",
     "slider"
   ],
-  "homepage": "https://github.com/pepo/dsh-persistent",
+  "homepage": "https://github.com/mekos2772/dsh-persistent",
   "repository": {
     "type": "git",
-    "url": "https://github.com/pepo/dsh-persistent.git"
+    "url": "git+https://github.com/mekos2772/dsh-persistent.git"
+  },
+  "bugs": {
+    "url": "https://github.com/mekos2772/dsh-persistent/issues"
   }
 }
