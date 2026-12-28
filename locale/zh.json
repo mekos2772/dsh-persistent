@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "思考强度滑块",
+    "description": "将 ThinkShift 风格 effort 滑块放入 Composer 原生模型菜单，替换单独的推理档位行并保留原生模型行。最高档显示全宽流动彩虹；最右侧无限符号 detent 将最高档与本 bundle 集成的每会话 Persistent work 模式组合。"
+  }
+}
