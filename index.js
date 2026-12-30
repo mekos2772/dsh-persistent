@@ -6,7 +6,7 @@
 import { createRequire } from 'node:module';
 import { join } from 'node:path';
 import { MAX_SLEEP_MS, budgetOf, createState, formatRemaining, formatUtc, renewBudget } from './lib/time.js';
-import { POLICY_TEXT, RETIREMENT_TEXT, budgetContext } from './lib/policy.js';
+import { RETIREMENT_TEXT, budgetContext, policyForStep } from './lib/policy.js';
 
 const root = process.env.DSH_INSTALL_DIR ?? (process.resourcesPath && join(process.resourcesPath, 'app.asar', 'dsh'));
 const sdk = createRequire(root ? join(root, 'package.json') : import.meta.url);
@@ -28,40 +28,45 @@ const TEXT_OUTPUT = {
 
 export function apply(ctx) {
   const states = new Map();
-  const waits = new Set();
+  const waits = new Map();
   const masks = new Map();
   const registry = new AgentToolRegistry();
 
   function finishWaits(agent, outcome) {
-    for (const wait of [...waits]) if (wait.agent === agent) wait.finish(outcome);
+    for (const finish of waits.get(agent) ?? []) finish(outcome);
   }
 
-  function syncAgent(agent) {
-    const active = states.has(agent.id);
-    const currentMask = masks.get(agent);
-    if (active && currentMask === undefined) {
-      masks.set(agent, agent.ctx.tools.restrict({ deny: [ASK_TOOL] }));
-    } else if (!active && currentMask !== undefined) {
-      masks.delete(agent);
-      currentMask();
+  function enableTools(agent) {
+    if (masks.has(agent)) return;
+    const restore = agent.ctx.tools.restrict({ deny: [ASK_TOOL] });
+    try {
+      registry.set(agent, [TIME_TOOL, SLEEP_TOOL]);
+    } catch (error) {
+      restore();
+      throw error;
     }
-    registry.set(agent, active ? [TIME_TOOL, SLEEP_TOOL] : []);
+    masks.set(agent, restore);
+  }
+
+  function disableTools(agent) {
+    registry.set(agent, []);
+    const restore = masks.get(agent);
+    masks.delete(agent);
+    restore?.();
   }
 
   function activate(agent) {
-    if (!states.has(agent.id)) {
-      states.set(agent.id, createState(Date.now()));
-      syncAgent(agent);
-    }
-    const state = states.get(agent.id);
-    const budget = budgetOf(state, Date.now());
-    return `Persistent work: ON\n任务截止时间: ${formatUtc(budget.deadlineAt)}（剩余 ${formatRemaining(budget.remainingMs)}）\n已启用 ${TIME_TOOL} / ${SLEEP_TOOL}，并隐藏 ask_user_question。现在可继续当前任务；用 /persistent off 关闭。\n模式只在当前 DSH 进程内有效，重启后需重新开启。它不会改变权限或审批。`;
+    // Do not publish ON if scoped tool setup failed. A later /on can retry.
+    enableTools(agent);
+    if (!states.has(agent.id)) states.set(agent.id, createState(Date.now()));
+    const budget = budgetOf(states.get(agent.id), Date.now());
+    return `Persistent work: ON\n任务截止时间: ${formatUtc(budget.deadlineAt)}（剩余 ${formatRemaining(budget.remainingMs)}）\n从下一次模型请求起生效，可用工具由宿主决定。用 /persistent off 关闭。\n模式只在当前 DSH 进程内有效，重启后需重新开启。它不会改变权限或审批。`;
   }
 
   function deactivate(agent) {
     if (!states.delete(agent.id)) return 'Persistent work: OFF。';
-    finishWaits(agent, 'persistent mode turned off');
-    syncAgent(agent);
+    finishWaits(agent, { wake: 'persistent mode turned off' });
+    disableTools(agent);
     return 'Persistent work: OFF。Persistent 指令、时间工具和 ask_user_question 限制已撤销。';
   }
 
@@ -72,6 +77,7 @@ export function apply(ctx) {
     return [
       'Persistent work: ON',
       `任务开始: ${formatUtc(budget.startedAt)}`,
+      `预算窗口开始: ${formatUtc(budget.windowStartedAt)}`,
       `任务截止时间: ${formatUtc(budget.deadlineAt)}（剩余 ${formatRemaining(budget.remainingMs)}）`,
       '预算窗口 24 小时（墙钟）：新 turn 开始时重新计时；同一 turn 内经过 12 小时后，下一次模型请求重算 24 小时。',
       '状态只存在当前 DSH 进程中。',
@@ -80,11 +86,16 @@ export function apply(ctx) {
 
   function runCommand(agent, rawInput) {
     const input = rawInput.trim().toLowerCase();
-    const action = input === '' ? (states.has(agent.id) ? 'off' : 'on') : input;
-    if (action === 'on') return { kind: 'success', text: activate(agent) };
-    if (action === 'off') return { kind: 'success', text: deactivate(agent) };
-    if (action === 'status') return { kind: 'success', text: status(agent) };
-    return { kind: 'error', text: '用法：/persistent [on|off|status]。不带参数会在 on / off 间切换。' };
+    // Both callers create command history. Only menu calls get a one-line acknowledgment.
+    const uiAction = /^--ui (on|off|status)$/u.exec(input)?.[1];
+    const action = uiAction ?? (input || (states.has(agent.id) ? 'off' : 'on'));
+    let text;
+    if (action === 'on') text = activate(agent);
+    else if (action === 'off') text = deactivate(agent);
+    else if (action === 'status') text = status(agent);
+    else return { kind: 'error', text: '用法：/persistent [on|off|status]。不带参数会在 on / off 间切换。' };
+    if (uiAction) text = states.has(agent.id) ? 'Persistent work: ON' : 'Persistent work: OFF';
+    return { kind: 'success', text };
   }
 
   const timeTool = defineTool({
@@ -97,9 +108,10 @@ export function apply(ctx) {
       if (agent === undefined) throw new Error(`${TIME_TOOL} requires a calling agent`);
       const state = states.get(agent.id);
       if (state === undefined) throw new Error('Persistent work mode is not active in this session');
-      const budget = budgetOf(state, Date.now());
+      const now = Date.now();
+      const budget = budgetOf(state, now);
       return [
-        `Current UTC time: ${formatUtc(Date.now())}`,
+        `Current UTC time: ${formatUtc(now)}`,
         `Task deadline: ${formatUtc(budget.deadlineAt)}`,
         `Remaining budget: ${formatRemaining(budget.remainingMs)}`,
       ].join('\n');
@@ -127,23 +139,24 @@ export function apply(ctx) {
         throw new Error(`duration_ms must be an integer from 1 to ${MAX_SLEEP_MS}`);
       }
       const signal = exec.signal;
-      if (signal?.aborted) throw signal.reason ?? new Error(`${SLEEP_TOOL} aborted`);
+      if (signal?.aborted) throw signal.reason;
       const started = Date.now();
       const outcome = await new Promise((resolve, reject) => {
-        let timer;
-        const wait = { agent, finish };
-        const onAbort = () => finish(signal?.reason ?? new Error(`${SLEEP_TOOL} aborted`));
+        const group = waits.get(agent) ?? new Set();
+        waits.set(agent, group);
+        const onAbort = () => finish({ error: signal.reason });
         function finish(result) {
-          if (!waits.delete(wait)) return;
+          if (!group.delete(finish)) return;
+          if (!group.size) waits.delete(agent);
           clearTimeout(timer);
           signal?.removeEventListener('abort', onAbort);
-          if (result instanceof Error) reject(result);
-          else resolve(result);
+          if ('error' in result) reject(result.error);
+          else resolve(result.wake);
         }
-        waits.add(wait);
-        timer = setTimeout(() => finish('timer elapsed'), ms);
+        group.add(finish);
+        const timer = setTimeout(() => finish({ wake: 'timer elapsed' }), ms);
         signal?.addEventListener('abort', onAbort, { once: true });
-        if (agent.inbox?.nextStep?.length || agent.inbox?.nextTurn?.length) finish('new input');
+        if (agent.inbox?.nextStep?.length || agent.inbox?.nextTurn?.length) finish({ wake: 'new input' });
       });
       return `Woke: ${outcome}; elapsed_ms=${Date.now() - started}; ${formatUtc(Date.now())}`;
     },
@@ -160,7 +173,9 @@ export function apply(ctx) {
     interpolate: false,
     text: context => {
       const agent = context.agent;
-      return agent !== undefined && states.has(agent.id) ? POLICY_TEXT : '';
+      if (!agent || !states.has(agent.id)) return '';
+      // The selected root can filter or wrap tools. Describe only this step's actual entries.
+      return policyForStep(context.toolStep?.declares(timeTool), context.toolStep?.declares(sleepTool));
     },
   });
 
@@ -174,23 +189,28 @@ export function apply(ctx) {
       if (agent === undefined) return '';
       const state = states.get(agent.id);
       if (state === undefined) return '';
-      return budgetContext(state, renewBudget(state, Date.now()));
+      return budgetContext(budgetOf(state, Date.now()));
     },
   });
 
-  ctx.on('agent/created', ({ agent }) => { syncAgent(agent); }, { global: true });
-  ctx.on('agent/disposed', ({ agent }) => {
-    finishWaits(agent, new Error('the agent was disposed while sleeping'));
-    const mask = masks.get(agent);
-    masks.delete(agent);
-    if (mask !== undefined) { try { mask(); } catch { /* agent scope may already be unwound */ } }
-    registry.set(agent, []);
+  // DSH assembles a preview before pre-step approval, then refreshes context after agent/request.
+  ctx.on('agent/request', async ({ agent, signal }, next) => {
+    const config = await next();
+    const state = states.get(agent.id);
+    if (state && !signal.aborted) renewBudget(state, Date.now());
+    return config;
   }, { global: true });
-  ctx.on('agent/inbox/inserted', ({ agent }) => { finishWaits(agent, 'new input'); }, { global: true });
+  ctx.on('agent/created', ({ agent }) => {
+    if (states.has(agent.id)) enableTools(agent);
+  }, { global: true });
+  ctx.on('agent/disposed', ({ agent }) => {
+    finishWaits(agent, { error: new Error('the agent was disposed while sleeping') });
+    try { disableTools(agent); } catch { /* agent scope may already be unwound */ }
+  }, { global: true });
+  ctx.on('agent/inbox/inserted', ({ agent }) => { finishWaits(agent, { wake: 'new input' }); }, { global: true });
   ctx.on('session/event', (session, event) => {
     if (event.type !== 'turn/start') return;
-    const state = states.get(session.id);
-    if (state !== undefined) state.startedAt = Date.now();
+    if (states.has(session.id)) states.set(session.id, createState(Date.now()));
   }, { global: true });
 
   ctx.inject(['commands'], commandCtx => {
@@ -205,8 +225,7 @@ export function apply(ctx) {
   });
 
   ctx.effect(() => () => {
-    for (const wait of [...waits]) wait.finish(new Error('ThinkShift Persistent plugin unloaded'));
-    waits.clear();
+    for (const agent of waits.keys()) finishWaits(agent, { error: new Error('ThinkShift Persistent plugin unloaded') });
     for (const mask of [...masks.values()]) { try { mask(); } catch { /* agent scope may already be gone */ } }
     masks.clear();
     states.clear();

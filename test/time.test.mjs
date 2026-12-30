@@ -4,19 +4,34 @@ import {
   MAX_SLEEP_MS, RENEW_AFTER_MS, WINDOW_MS, budgetOf, createState, formatRemaining, formatUtc, renewBudget,
 } from '../lib/time.js';
 
-test('Persistent budget starts at 24h and read views do not renew', () => {
-  const t0 = Date.UTC(2026, 11, 16, 0, 0, 0);
+const t0 = Date.UTC(2026, 11, 16);
+
+test('budget reads keep the original deadline even after 12h and expiry', () => {
+  const state = Object.freeze(createState(t0));
+  assert.equal(WINDOW_MS, 24 * 60 * 60 * 1000);
+  assert.equal(RENEW_AFTER_MS, WINDOW_MS / 2);
+  for (const elapsed of [0, RENEW_AFTER_MS - 1, RENEW_AFTER_MS, RENEW_AFTER_MS + 1, WINDOW_MS + 1]) {
+    const view = budgetOf(state, t0 + elapsed);
+    assert.equal(view.startedAt, t0);
+    assert.equal(view.deadlineAt, t0 + WINDOW_MS);
+    assert.equal(view.remainingMs, Math.max(0, WINDOW_MS - elapsed));
+  }
+});
+
+test('each renewal is measured from the last window, not the task start', () => {
   const state = createState(t0);
-  const first = budgetOf(state, t0 + 1_000);
-  assert.equal(first.startedAt, t0);
-  assert.equal(first.deadlineAt, t0 + WINDOW_MS);
-  assert.equal(first.remainingMs, WINDOW_MS - 1_000);
-  const due = budgetOf(state, t0 + RENEW_AFTER_MS);
-  assert.equal(due.startedAt, t0 + RENEW_AFTER_MS);
-  assert.equal(state.startedAt, t0);
-  const renewed = renewBudget(state, t0 + RENEW_AFTER_MS);
-  assert.equal(renewed.deadlineAt, t0 + RENEW_AFTER_MS + WINDOW_MS);
-  assert.equal(state.startedAt, t0 + RENEW_AFTER_MS);
+  const due = t0 + RENEW_AFTER_MS;
+  assert.equal(renewBudget(state, due - 1).deadlineAt, t0 + WINDOW_MS);
+  const renewed = renewBudget(state, due);
+  assert.equal(renewed.deadlineAt, due + WINDOW_MS);
+  assert.equal(renewed.startedAt, t0);
+  assert.equal(renewed.windowStartedAt, due);
+  assert.equal(renewBudget(state, due + RENEW_AFTER_MS - 1).windowStartedAt, due);
+  const late = due + WINDOW_MS + 1;
+  renewBudget(state, late);
+  assert.deepEqual(budgetOf(state, late), {
+    startedAt: t0, windowStartedAt: late, deadlineAt: late + WINDOW_MS, remainingMs: WINDOW_MS,
+  });
 });
 
 test('Persistent sleep budget and UTC formatting are bounded and stable', () => {

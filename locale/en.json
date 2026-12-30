@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Reasoning effort slider",
-    "description": "Places a ThinkShift-style effort slider inside the native Composer model menu, replacing DSH's separate effort row. Highest effort uses a full-width animated rainbow; the rightmost infinity detent combines highest effort with this bundle's integrated per-session Persistent work mode."
+    "description": "Adds a reasoning effort slider and a per-session Persistent work switch to the Composer model menu. Enabling ∞ selects the highest advertised effort when available; otherwise it changes only work mode."
   }
 }
