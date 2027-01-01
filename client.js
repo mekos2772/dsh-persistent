@@ -6,13 +6,28 @@ window.__ModuleLoader__.load({
     const NS = 'dsh-persistent';
     const AUTO = 'dsh-persistent:auto';
     const PERSISTENT = 'dsh-persistent:persistent';
+    const TRACK_INSET = 19;
     const statusReads = new Map();
+    const modeObservers = new Set();
     const TIER_COLORS = ['#727684', '#5c9d98', '#5b8ab4', '#777eb2', '#9d76a5', '#b07179', '#b18850'];
     const HIDDEN_OFF_PROVIDERS = new Set(['deepseek-account', 'deepseek-official']);
     let remote;
 
     const dictionaries = {
       en: {
+        adjust: 'Adjust',
+        modeOn: 'Persistent: On',
+        modeOff: 'Persistent: Off',
+        enableMax: 'Enable Persistent at the highest effort. Choosing a regular level or Auto turns it off.',
+        enableOnly: 'Enable Persistent without changing effort.',
+        disable: 'Turn off Persistent and keep the current effort.',
+        tierHint: 'Selecting an effort turns off Persistent.',
+        saving: 'Saving effort…',
+        enabling: 'Enabling Persistent…',
+        disabling: 'Disabling Persistent…',
+        modeUnconfirmed: 'Persistent change not confirmed. Checking status…',
+        waiting: 'Waiting for the previous change…',
+        effortOnly: 'Only the effort changed. Persistent status is unknown.',
         label: 'Thinking effort',
         menuEntry: 'ThinkShift slider',
         auto: 'Auto',
@@ -28,6 +43,19 @@ window.__ModuleLoader__.load({
         default: 'Default',
       },
       zh: {
+        adjust: '调节',
+        modeOn: '持续工作 · 开',
+        modeOff: '持续工作 · 关',
+        enableMax: '开启持续工作并切到最高档。选普通档或自动会关闭持续工作。',
+        enableOnly: '开启持续工作，保持当前模型和档位。',
+        disable: '关闭持续工作，保留当前档位。',
+        tierHint: '选档会关闭持续工作。',
+        saving: '正在切换档位…',
+        enabling: '正在开启持续工作…',
+        disabling: '正在关闭持续工作…',
+        modeUnconfirmed: '持续工作状态未确认，正在核对…',
+        waiting: '等待上次切换完成…',
+        effortOnly: '已切换档位，持续工作状态未确认。',
         label: '思考强度',
         menuEntry: '思考强度滑块',
         auto: '自动',
@@ -45,18 +73,24 @@ window.__ModuleLoader__.load({
     };
 
     const CSS = [
-      '.dp-slider{--dp-progress:0%;--dp-first-stop:21px;--dp-stops:2;display:block;box-sizing:border-box;width:100%;min-width:0;padding:8px 8px 10px;border:0;border-radius:8px;background:transparent;color:var(--dsw-alias-label-primary);font:inherit;text-align:left;cursor:default;user-select:none}',
+      '.dp-slider{--dp-progress:0%;--dp-inset:' + TRACK_INSET + 'px;--dp-stops:2;display:block;box-sizing:border-box;width:100%;min-width:0;padding:8px 8px 10px;border:0;border-radius:8px;background:transparent;color:var(--dsw-alias-label-primary);font:inherit;text-align:left;cursor:default;user-select:none}',
       '.dp-slider button{border:0;font-family:inherit}',
       '.dp-slider button:focus-visible{outline:2px solid var(--dsw-focus-ring-color,var(--dsw-alias-brand-primary));outline-offset:2px}',
-      '.dp-slider-single,.dp-slider-mode{flex:1 1 auto}',
+      '.dp-slider-single,.dp-slider-mode{flex:1 1 auto;min-width:0}',
       '.dp-slider-mode small{display:block;margin-top:2px;color:var(--dsw-alias-label-secondary);font-size:11px}',
       '.dp-slider *{box-sizing:border-box}',
-      '.dp-slider-head{display:grid;grid-template-columns:max-content max-content minmax(0,1fr);align-items:center;column-gap:8px;margin-bottom:8px;min-width:0}',
+      '.dp-slider-head{display:flex;align-items:center;gap:6px;margin-bottom:7px;min-width:0}',
       '.dp-slider-title{font-size:12px;font-weight:600;color:var(--dsw-alias-label-secondary)}',
-      '.dp-slider-badge{display:inline-flex;align-items:center;min-height:20px;padding:2px 8px;border-radius:99px;background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-primary);font-size:12px;line-height:16px;font-weight:600}',
-      '.dp-slider-auto{justify-self:end;min-height:22px;padding:2px 9px;border-radius:99px;background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-secondary);font-size:11px;line-height:16px;cursor:pointer}',
+      '.dp-slider-badge{display:block;min-width:0;min-height:24px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding:2px 8px;border-radius:99px;background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-primary);font-size:12px;line-height:16px;font-weight:600}',
+      '.dp-slider-auto{flex-shrink:0;white-space:nowrap;min-height:24px;padding:2px 9px;border-radius:99px;background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-secondary);font-size:11px;line-height:16px;cursor:pointer}',
       '.dp-slider-auto[aria-checked="true"]{color:var(--dsw-alias-label-primary);box-shadow:inset 0 0 0 1px var(--dsw-alias-border-l2)}',
       '.dp-slider button.dp-slider-badge{cursor:pointer}',
+      '.dp-slider .dp-slider-single{min-height:34px;flex-shrink:1;overflow:hidden;text-overflow:ellipsis}',
+      '.dp-slider-state{margin-inline-start:auto;flex:none;font-size:11px;line-height:16px;color:var(--dsw-alias-label-secondary);white-space:nowrap}',
+      '.dp-slider-state[data-on=true]{color:var(--dsw-alias-label-primary);font-weight:600}',
+      '.dp-slider .dp-slider-retry{display:block;width:100%;min-height:32px;padding:5px 6px;border-radius:7px;font-size:12px;color:var(--dsw-alias-state-error-primary);background:var(--dsw-alias-interactive-bg-hover);cursor:pointer}',
+      '.dp-slider-row+.dp-slider-retry{margin-top:6px}',
+      '.dp-slider button:not([aria-disabled=true]):hover{box-shadow:inset 0 0 0 1px var(--dsw-alias-label-secondary)}',
       '.dp-slider button[aria-disabled="true"]{opacity:.5;cursor:default}',
       '.dp-slider-track{position:relative;width:100%;height:34px;overflow:hidden;border-radius:17px;background:var(--dsw-alias-bg-layer-2);box-shadow:inset 0 1px 2px rgba(0,0,0,.14);touch-action:none;cursor:grab}',
       '.dp-slider-track:focus-visible{outline:2px solid var(--dsw-focus-ring-color,var(--dsw-alias-brand-primary));outline-offset:2px}',
@@ -64,11 +98,11 @@ window.__ModuleLoader__.load({
       '.dp-slider-row{display:flex;align-items:center;gap:10px;width:100%;min-width:0}',
       '.dp-slider-row .dp-slider-track{flex:1 1 auto;width:auto;min-width:0}',
       '.dp-slider-infinity{flex:0 0 34px;display:flex;align-items:center;justify-content:center;width:34px;height:34px;border-radius:50%;background:var(--dsw-alias-bg-layer-2);color:var(--dsw-alias-label-tertiary);font-size:20px;line-height:1;box-shadow:inset 0 1px 2px rgba(0,0,0,.14);cursor:pointer;user-select:none;transition:color .16s ease,box-shadow .16s ease,background .16s ease}',
-      '.dp-slider-infinity[data-active="true"]{color:#7258ff;background:rgba(114,88,255,.14);box-shadow:inset 0 0 0 1px rgba(114,88,255,.35),0 0 12px rgba(114,88,255,.55);text-shadow:0 0 8px rgba(114,88,255,.65)}',
-      '.dp-slider-rail{position:absolute;inset:0 26px;pointer-events:none}',
+      '.dp-slider-infinity[data-active="true"]{color:#fff;background:#6743ce;box-shadow:0 0 0 2px rgba(114,88,255,.2),0 0 10px rgba(114,88,255,.35)}',
+      '.dp-slider-rail{position:absolute;inset:0 var(--dp-inset);pointer-events:none}',
       '.dp-slider-rail::before{content:"";position:absolute;inset:calc(50% - 1.5px) -1.5px auto;height:3px;background:radial-gradient(circle at 1.5px center,var(--dsw-alias-label-tertiary) 1px,transparent 1.5px) left center/calc((100% - 3px)/(var(--dp-stops) - 1)) 3px repeat-x;opacity:.56}',
-      '.dp-slider-fill{position:absolute;left:-26px;top:50%;transform:translateY(-50%);width:calc(var(--dp-progress) + 26px);height:28px;overflow:hidden;border-radius:14px;background:var(--dp-tier-color,#7c7f91);mask-image:radial-gradient(circle,#000 .7px,transparent .95px),url("data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 160 28%27 preserveAspectRatio=%27none%27%3E%3Cpath d=%27M0 9 C20 9 25 16 43 13 S70 5 86 7 S112 5 129 3 S150 2 160 1 L160 27 C139 24 133 18 116 21 S88 25 70 23 S50 21 36 22 S11 17 0 17Z%27/%3E%3C/svg%3E");mask-size:3px 3px,100% 100%;mask-repeat:repeat,no-repeat;mask-composite:intersect;transition:width 200ms cubic-bezier(.2,.86,.28,1.12)}',
-      '.dp-slider-track[data-max="true"] .dp-slider-fill{left:-26px;width:calc(100% + 52px);background:repeating-linear-gradient(90deg,#5eead4 0%,#60a5fa 7%,#a78bfa 14%,#f472b6 21%,#fb923c 29%,#facc15 36%,#4ade80 43%,#5eead4 50%);background-size:200% 100%;animation:dp-spectrum-flow 6s linear infinite}',
+      '.dp-slider-fill{position:absolute;left:calc(-1 * var(--dp-inset));top:50%;transform:translateY(-50%);width:calc(var(--dp-progress) + var(--dp-inset));height:28px;overflow:hidden;border-radius:14px;background:var(--dp-tier-color,#7c7f91);mask-image:radial-gradient(circle,#000 .7px,transparent .95px),url("data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 160 28%27 preserveAspectRatio=%27none%27%3E%3Cpath d=%27M0 9 C20 9 25 16 43 13 S70 5 86 7 S112 5 129 3 S150 2 160 1 L160 27 C139 24 133 18 116 21 S88 25 70 23 S50 21 36 22 S11 17 0 17Z%27/%3E%3C/svg%3E");mask-size:3px 3px,100% 100%;mask-repeat:repeat,no-repeat;mask-composite:intersect;transition:width 200ms cubic-bezier(.2,.86,.28,1.12)}',
+      '.dp-slider-track[data-max="true"] .dp-slider-fill{left:calc(-1 * var(--dp-inset));width:calc(100% + 2 * var(--dp-inset));background:repeating-linear-gradient(90deg,#5eead4 0%,#60a5fa 7%,#a78bfa 14%,#f472b6 21%,#fb923c 29%,#facc15 36%,#4ade80 43%,#5eead4 50%);background-size:200% 100%;animation:dp-spectrum-flow 6s linear infinite}',
       '.dp-slider-fill:after{content:"";position:absolute;inset:0;background:linear-gradient(90deg,rgba(255,255,255,.25),transparent 38%,rgba(255,255,255,.12));pointer-events:none}',
       '.dp-slider-thumb{position:absolute;top:2px;left:var(--dp-progress);display:flex;align-items:center;justify-content:center;gap:2px;width:30px;height:30px;border:1px solid rgba(255,255,255,.88);border-radius:11px;background:#fff;color:#64636a;box-shadow:0 0 0 2px rgba(92,105,255,.12),0 0 14px rgba(121,82,255,.45),0 2px 7px rgba(0,0,0,.3);transform:translateX(-50%);transition:left 200ms cubic-bezier(.2,.86,.28,1.12),transform 160ms ease,box-shadow 180ms ease;pointer-events:none}',
       '.dp-slider-thumb i{display:block;width:3px;height:3px;border-radius:50%;background:currentColor}',
@@ -81,6 +115,7 @@ window.__ModuleLoader__.load({
       '.dp-slider-track[data-auto="true"] .dp-slider-fill{visibility:hidden}',
       '.dp-slider-track[data-auto="true"] .dp-slider-thumb{background:transparent;box-shadow:inset 0 0 0 2px var(--dsw-alias-label-secondary);color:var(--dsw-alias-label-secondary)}',
       '.dp-slider-status{margin-top:6px;color:var(--dsw-alias-state-error-primary);font-size:11px;line-height:15px}',
+      '.dp-slider-status[data-saving=true]{color:var(--dsw-alias-label-secondary)}',
       '.dp-slider-loading{padding:14px;color:var(--dsw-alias-label-tertiary);font-size:12px;text-align:center}',
       '@keyframes dp-spectrum-flow{from{background-position:0% 50%}to{background-position:100% 50%}}',
       '@keyframes dp-pending{0%,75%,100%{opacity:.4}35%{opacity:1}}',
@@ -133,34 +168,115 @@ window.__ModuleLoader__.load({
       return match[1] === 'ON';
     }
 
+    const CONFIRM_TIMEOUT = 2500;
+    const modeWrites = new Map();
+    let modelDirectories;
+
+    function readWithTimeout(request) {
+      let timer;
+      const timeout = new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error('Read timed out')), CONFIRM_TIMEOUT);
+      });
+      return Promise.race([request, timeout]).finally(() => clearTimeout(timer));
+    }
+
+    async function readCatalog() {
+      // Newer DSH versions share a generation-aware catalog with the native menu.
+      if (modelDirectories?.readCatalog) {
+        const state = await modelDirectories.readCatalog();
+        if (state.status !== 'ready' || !state.value) throw new Error(state.error || 'Catalog unavailable');
+        return state.value;
+      }
+      const result = await remote.models.catalog();
+      if (!result.ok) throw new Error(`${result.error.code}: ${result.error.message}`);
+      return result.value;
+    }
+
+    // A UI timeout cannot cancel a dispatched command. Keep writes ordered across
+    // menu remounts; an explicit new tier can supersede a late activation.
+    function writeMode(sessionId, on) {
+      const previous = modeWrites.get(sessionId);
+      if (previous?.on === on) return previous.promise;
+      statusReads.delete(sessionId);
+      const send = () => runPersistentCommand(sessionId, on ? 'on' : 'off');
+      const promise = (previous ? previous.promise.then(send, send) : send()).finally(() => {
+        if (modeWrites.get(sessionId)?.promise === promise) modeWrites.delete(sessionId);
+      });
+      modeWrites.set(sessionId, { on, promise });
+      return promise;
+    }
+
+    async function discoverMode(sessionId) {
+      if (typeof remote.commands.list === 'function') {
+        const result = await remote.commands.list(sessionId);
+        if (!result.ok) throw new Error(result.error.message);
+        const command = result.value.find(entry => entry.name === 'persistent');
+        if (!command) throw new Error('Persistent command is unavailable');
+        const id = command.definitionId;
+        if (id === 'dsh-persistent:on') return true;
+        if (id === 'dsh-persistent:off') return false;
+        if (id !== NS && id !== undefined) throw new Error('Unexpected Persistent command');
+      }
+      // Older hosts and 0.1.1 do not expose separate command identities.
+      return runPersistentCommand(sessionId, 'status');
+    }
+
+    function readMode(sessionId) {
+      let read = statusReads.get(sessionId);
+      if (!read) {
+        read = readWithTimeout(discoverMode(sessionId)).finally(() => {
+          if (statusReads.get(sessionId) === read) statusReads.delete(sessionId);
+        });
+        statusReads.set(sessionId, read);
+      }
+      return read;
+    }
+
     function usePersistentMode(sessionId, enabled) {
       const [mode, setMode] = React.useState(null);
       const [attempt, setAttempt] = React.useState(0);
       const retryStatus = React.useCallback(() => setAttempt(attempt + 1), [attempt]);
-      const confirmMode = React.useCallback(on => setMode({ sessionId, on }), [sessionId]);
+      const readToken = React.useRef(null);
+      const confirmMode = React.useCallback(on => {
+        readToken.current = null;
+        setMode({ sessionId, on });
+      }, [sessionId]);
       React.useEffect(() => {
         setMode(null);
         if (!enabled) return;
-        let live = true;
-        // A status command writes lifecycle events. Share overlapping reads, not completed results.
-        let read = statusReads.get(sessionId);
-        if (!read) {
-          read = runPersistentCommand(sessionId, 'status').finally(() => {
-            if (statusReads.get(sessionId) === read) statusReads.delete(sessionId);
-          });
-          statusReads.set(sessionId, read);
-        }
-        read.then(on => { if (live) confirmMode(on); }, () => { if (live) confirmMode(null); });
-        return () => { live = false; };
+        const refresh = (initial = false) => {
+          const token = {};
+          readToken.current = token;
+          const retryIfCurrent = () => { if (readToken.current === token) refresh(); };
+          const pending = modeWrites.get(sessionId);
+          if (pending) {
+            if (initial) setMode({ sessionId, on: null });
+            pending.promise.then(retryIfCurrent, retryIfCurrent);
+            return;
+          }
+          const finish = on => {
+            if (readToken.current !== token) return;
+            if (modeWrites.has(sessionId)) refresh();
+            else confirmMode(on);
+          };
+          readMode(sessionId).then(finish, () => finish(null));
+        };
+        refresh(true);
+        modeObservers.add(refresh);
+        return () => {
+          modeObservers.delete(refresh);
+          readToken.current = null;
+        };
       }, [sessionId, enabled, attempt, confirmMode]);
-      // undefined: loading or another session; null: failed, can retry.
       const persistentOn = mode?.sessionId === sessionId ? mode.on : undefined;
-      return { persistentOn, retryStatus, confirmMode };
+      return { persistentOn, retryStatus, confirmMode, retrying: attempt > 0 && mode === null };
     }
 
     function ThinkShiftPublicSlider({ sessionId, locked, reportFailure, useProjection, useSession, t }) {
       const projection = useProjection('modelSelection');
       const childAddress = useSession(snapshot => snapshot.subagent?.address ?? null);
+      const childReadOnly = childAddress !== null && childAddress.mode !== 'continuable';
+      const canSelect = !!sessionId && !childReadOnly;
       const [catalog, setCatalog] = React.useState(null);
       const [loading, setLoading] = React.useState(true);
       const [catalogError, setCatalogError] = React.useState('');
@@ -168,30 +284,30 @@ window.__ModuleLoader__.load({
       const [previewFraction, setPreviewFraction] = React.useState(null);
       const [pendingKey, setPendingKey] = React.useState(null);
       const [accepted, setAccepted] = React.useState(null);
-      const [error, setError] = React.useState('');
+      const [feedback, setFeedback] = React.useState(null);
       const pendingRef = React.useRef(null);
       const pointerRef = React.useRef(null);
       const windowPointerCleanupRef = React.useRef(null);
       const keyTimerRef = React.useRef(undefined);
       const trackRef = React.useRef(null);
+      const switchRef = React.useRef(null);
+      const restoreFocus = React.useRef(false);
 
       React.useEffect(() => {
+        if (!canSelect) return;
         let live = true;
         setLoading(true);
         setCatalog(null);
         setCatalogError('');
-        remote.models.catalog().then(result => {
-          if (!live) return;
-          if (!result.ok) throw new Error(`${result.error.code}: ${result.error.message}`);
-          setCatalog(result.value);
+        readWithTimeout(readCatalog()).then(value => {
+          if (live) setCatalog(value);
         }).catch(cause => {
           if (live) setCatalogError(cause instanceof Error ? cause.message : String(cause));
         }).finally(() => { if (live) setLoading(false); });
         return () => { live = false; };
-      }, [sessionId]);
+      }, [sessionId, canSelect]);
 
       const selection = projection?.next ?? (childAddress === null ? catalog?.default : null) ?? null;
-      const childReadOnly = childAddress !== null && childAddress.mode !== 'continuable';
       const models = selection && Array.isArray(catalog?.groups)
         ? catalog.groups.find(group => group?.id === selection.provider)?.models : undefined;
       const model = Array.isArray(models) ? models.find(entry => entry?.id === selection.model) : undefined;
@@ -204,15 +320,21 @@ window.__ModuleLoader__.load({
       const autoAvailable = efforts.length > 0 && reasoning.defaultEffort === undefined;
 
       // Work mode belongs to the session, not to a provider's reasoning capability.
-      const canReadMode = !childReadOnly && !!sessionId;
-      const { persistentOn, retryStatus, confirmMode } = usePersistentMode(sessionId, canReadMode);
+      // commands.execute rejects all child-owned sessions, even continuable ones.
+      const canReadMode = canSelect && childAddress === null;
+      const { persistentOn, retryStatus, confirmMode, retrying } = usePersistentMode(sessionId, canReadMode);
       const persistentReady = typeof persistentOn === 'boolean';
+      React.useEffect(() => {
+        if (!persistentReady || !feedback || modeWrites.has(sessionId)) return;
+        if (feedback.effortOnly || feedback.expected === persistentOn) setFeedback(null);
+        else if (feedback.expected !== undefined) setFeedback({ message: t('persistentFailed') });
+      }, [persistentReady, persistentOn, feedback, sessionId, t]);
 
       const stopIndex = efforts.findIndex(option => `tier:${option.id}` === preview);
       const progress = previewFraction ?? Math.max(0, stopIndex) / Math.max(1, efforts.length - 1);
       const routeKey = selection ? `${sessionId}\u0000${selection.provider}\u0000${selection.model}` : `${sessionId}\u0000none`;
 
-      const clearPending = React.useCallback((record, message) => {
+      const clearPending = React.useCallback((record, nextFeedback) => {
         if (pendingRef.current !== record) return;
         clearTimeout(record.timer);
         pendingRef.current = null;
@@ -220,7 +342,7 @@ window.__ModuleLoader__.load({
         setPendingKey(null);
         setPreviewKey(null);
         setPreviewFraction(null);
-        if (message) setError(message);
+        if (nextFeedback) setFeedback(nextFeedback);
       }, []);
 
       const releaseInput = React.useCallback(() => {
@@ -256,14 +378,16 @@ window.__ModuleLoader__.load({
           window.removeEventListener('blur', cancelInput);
           window.removeEventListener('keydown', escape, true);
         };
-      }, [routeKey, locked, childReadOnly, persistentReady, cancelInput, releaseInput]);
+      }, [routeKey, currentKey, locked, childReadOnly, persistentOn, cancelInput, releaseInput]);
 
       const failPending = React.useCallback((record, cause) => {
         if (pendingRef.current !== record) return;
         const partial = record.modelChange && record.modeSent;
-        const label = partial ? t('partialChange') : cause ? t('saveFailed') : t('notConfirmed');
+        const label = partial ? t('partialChange')
+          : record.modeSent ? t(cause ? 'persistentFailed' : 'modeUnconfirmed')
+          : t(cause ? 'saveFailed' : 'notConfirmed');
         const message = cause ? label + ': ' + (cause instanceof Error ? cause.message : String(cause)) : label;
-        clearPending(record, message);
+        clearPending(record, { message, expected: !cause && record.modeSent ? record.wantsPersistent : undefined });
         // A command may have taken effect even if its reply timed out.
         if (record.modeSent) retryStatus();
         if (cause) reportFailure?.(message);
@@ -273,48 +397,52 @@ window.__ModuleLoader__.load({
       React.useEffect(() => {
         const record = pendingRef.current;
         if (!record) return;
-        if (record.routeKey !== routeKey || locked || childReadOnly || !canReadMode) {
+        if (record.routeKey !== routeKey || locked || !canSelect || (record.persistentChange && !canReadMode)) {
           clearPending(record);
           if (record.modeSent) retryStatus();
           return;
         }
         if (record !== accepted || record.modelKey !== currentKey || record.modeSent) return;
         if (!record.persistentChange) {
-          clearPending(record);
+          clearPending(record, canReadMode && !persistentReady ? { message: t('effortOnly'), effortOnly: true } : null);
           return;
         }
         record.modeSent = true;
         const on = record.wantsPersistent;
-        runPersistentCommand(sessionId, on ? 'on' : 'off').then(confirmed => {
+        writeMode(sessionId, on).then(confirmed => {
           if (pendingRef.current !== record) return;
           if (confirmed !== on) throw new Error(t('persistentFailed'));
           confirmMode(on);
           clearPending(record);
         }).catch(cause => failPending(record, cause));
-      }, [accepted, currentKey, routeKey, locked, childReadOnly, canReadMode, clearPending,
+      }, [accepted, currentKey, routeKey, locked, canSelect, canReadMode, persistentReady, clearPending,
         retryStatus, confirmMode, sessionId, failPending, t]);
 
       const commit = React.useCallback(async targetKey => {
         clearTimeout(keyTimerRef.current);
         keyTimerRef.current = undefined;
-        if (locked || pointerRef.current !== null || pendingRef.current || childReadOnly || !persistentReady) return;
+        if (locked || pointerRef.current !== null || pendingRef.current || !canSelect) return;
         const wantsPersistent = targetKey === PERSISTENT;
         const modelKey = wantsPersistent ? persistentKey : targetKey;
         const tier = efforts.find(item => 'tier:' + item.id === modelKey);
         const modelChange = modelKey !== currentKey;
-        const persistentChange = wantsPersistent !== persistentOn;
+        if (wantsPersistent && (!canReadMode || !persistentReady)) return;
+        // Queue an explicit OFF behind an unconfirmed activation, not behind
+        // ordinary no-op selections or a failed initial status lookup.
+        const persistentChange = canReadMode && (modeWrites.has(sessionId)
+          || (persistentReady && wantsPersistent !== persistentOn));
         const invalidSelection = modelChange && (!selection || !model || (modelKey !== AUTO && !tier));
         if (invalidSelection || (!modelChange && !persistentChange)) {
           setPreviewKey(null);
           return;
         }
-        setError('');
+        setFeedback(null);
         setPreviewKey(targetKey);
         setPreviewFraction(null);
         setPendingKey(targetKey);
         const record = { routeKey, modelKey, modelChange, persistentChange, wantsPersistent, modeSent: false };
         pendingRef.current = record;
-        record.timer = setTimeout(() => failPending(record), 2500);
+        record.timer = setTimeout(() => failPending(record), CONFIRM_TIMEOUT);
         try {
           if (modelChange) {
             const selected = {
@@ -332,26 +460,26 @@ window.__ModuleLoader__.load({
         } catch (cause) {
           failPending(record, cause);
         }
-      }, [locked, childReadOnly, persistentReady, selection, model, efforts, currentKey, routeKey,
+      }, [locked, canSelect, canReadMode, persistentReady, selection, model, efforts, currentKey, routeKey,
         childAddress, sessionId, persistentOn, persistentKey, failPending]);
 
       const pointerFraction = event => {
         const bounds = trackRef.current?.getBoundingClientRect();
         if (!bounds) return 0;
-        const railLeft = bounds.left + 26;
-        const railWidth = Math.max(1, bounds.width - 52);
+        const railLeft = bounds.left + TRACK_INSET;
+        const railWidth = Math.max(1, bounds.width - 2 * TRACK_INSET);
         return Math.max(0, Math.min(1, (event.clientX - railLeft) / railWidth));
       };
       const keyAtFraction = fraction => `tier:${efforts[Math.round(fraction * (efforts.length - 1))].id}`;
       const previewAt = (fraction, width) => detentPosition(fraction, width, efforts.length);
       const onPointerDown = event => {
-        if (locked || pendingRef.current || childReadOnly || !persistentReady || efforts.length < 2
+        if (locked || pendingRef.current || !canSelect || efforts.length < 2
           || event.button !== 0 || event.isPrimary === false || pointerRef.current !== null) return;
         event.preventDefault();
         releaseInput();
         const track = event.currentTarget;
         const pointerId = event.pointerId;
-        const width = track.clientWidth - 52;
+        const width = track.clientWidth - 2 * TRACK_INSET;
         let latestFraction = pointerFraction(event);
         let raf = 0;
         const applyMove = () => {
@@ -404,7 +532,7 @@ window.__ModuleLoader__.load({
           cancelInput();
           return;
         }
-        if (locked || pendingRef.current || pointerRef.current !== null || childReadOnly || !persistentReady || !efforts.length) return;
+        if (locked || pendingRef.current || pointerRef.current !== null || !canSelect || !efforts.length) return;
         let next;
         if (event.key === 'ArrowLeft' || event.key === 'ArrowDown') next = Math.max(0, stopIndex - 1);
         else if (event.key === 'ArrowRight' || event.key === 'ArrowUp') next = Math.min(efforts.length - 1, stopIndex + 1);
@@ -418,6 +546,7 @@ window.__ModuleLoader__.load({
         } else return;
         event.preventDefault();
         event.stopPropagation();
+        if (next === stopIndex) return;
         const targetKey = `tier:${efforts[next].id}`;
         setPreviewKey(targetKey);
         setPreviewFraction(null);
@@ -425,46 +554,65 @@ window.__ModuleLoader__.load({
         keyTimerRef.current = setTimeout(() => void commit(targetKey), 400);
       };
 
-      if (!canReadMode) return null;
-      if (loading && catalog === null) return h('div', { className: 'dp-slider-loading' }, t('loading'));
-      if (persistentOn === null) return h('button', {
-        type: 'button', role: 'menuitem', className: 'dp-slider-retry', onClick: retryStatus,
-      }, t('statusRetry'));
-      if (!persistentReady) return h('div', { className: 'dp-slider-loading' }, t('loading'));
+      React.useEffect(() => {
+        if (!persistentReady || !restoreFocus.current) return;
+        restoreFocus.current = false;
+        const button = switchRef.current;
+        if (button && button.ownerDocument.activeElement === button.ownerDocument.body) {
+          button.focus({ preventScroll: true });
+        }
+      }, [persistentReady]);
+
+      if (!canSelect) return null;
+      if ((loading && catalog === null) || (canReadMode && persistentOn === undefined && !retrying)) {
+        return h('div', { className: 'dp-slider-loading', role: 'status' }, t('loading'));
+      }
+      if (!canReadMode && !efforts.length) return null;
       const currentOption = efforts[stopIndex];
       const badge = currentOption?.name ?? t('auto');
       const extreme = stopIndex >= 0 && stopIndex === efforts.length - 1;
       const tierColor = TIER_COLORS[Math.max(0, Math.min(TIER_COLORS.length - 1, stopIndex))];
       const hasTrack = efforts.length > 1;
-      const desc = currentOption?.description ?? '';
-      const rootDisabled = locked || pendingKey !== null;
+      const hint = canReadMode && persistentOn ? t('tierHint') : '';
+      const desc = [badge, currentOption?.description, hint].filter(Boolean).join(' · ');
+      const modeLabel = t(persistentOn ? 'modeOn' : 'modeOff');
+      const modeHint = t(persistentOn ? 'disable' : efforts.length ? 'enableMax' : 'enableOnly');
+      const saving = pendingKey !== null;
+      const progressLabel = pendingKey === PERSISTENT ? 'enabling'
+        : persistentOn && pendingKey === currentKey ? 'disabling' : 'saving';
+      const waiting = canReadMode && !persistentReady && modeWrites.has(sessionId);
+      const notice = saving ? t(progressLabel) : feedback?.message || (waiting ? t('waiting') : '');
+      const rootDisabled = locked || saving;
       // Disabling a focused button during a save can blur and close the host menu.
       // Keep focus while pending; commit() already rejects concurrent changes.
       const buttonProps = { type: 'button', disabled: locked, 'aria-disabled': rootDisabled };
 
       return h('div', {
-        className: 'dp-slider', role: 'group',
+        className: 'dp-slider', role: 'group', 'aria-busy': saving || waiting || retrying,
         'aria-label': t(efforts.length ? 'label' : 'persistent'), onClick: event => event.stopPropagation(),
       },
-        efforts.length ? h('div', { className: 'dp-slider-head' },
-          h('span', { className: 'dp-slider-title' }, t('label')),
-          // DSH moves focus only among menu buttons. The badge enters the actual slider.
+        efforts.length && (hasTrack || autoAvailable || canReadMode) ? h('div', { className: 'dp-slider-head' },
+          // Only native menu buttons receive the host's arrow-key focus. Keep the
+          // badge shrinkable, and reserve the full width of Auto and the mode label.
           hasTrack ? h('button', {
             ...buttonProps, role: 'menuitem', className: 'dp-slider-badge', title: desc,
             'aria-label': `${t('menuEntry')}: ${badge}`,
             onClick: () => { if (!rootDisabled) trackRef.current?.focus(); },
-          }, badge) : h('span', { className: 'dp-slider-badge', title: desc }, badge),
+          }, preview === AUTO ? t('adjust') : badge) : null,
           autoAvailable ? h('button', {
-            ...buttonProps, role: 'menuitemradio', className: 'dp-slider-auto',
+            ...buttonProps, role: 'menuitemradio', className: 'dp-slider-auto', title: hint,
             'aria-checked': preview === AUTO, onClick: () => void commit(AUTO),
-          }, t('auto')) : null) : null,
-        h('div', { className: 'dp-slider-row' },
+          }, t('auto')) : null,
+          canReadMode ? h('span', { className: 'dp-slider-state', 'data-on': !!persistentOn,
+            title: persistentReady ? modeHint : undefined,
+          }, persistentReady ? modeLabel : null) : null) : null,
+        efforts.length || persistentReady ? h('div', { className: 'dp-slider-row' },
           !efforts.length ? h('div', { className: 'dp-slider-mode' },
-            h('span', { className: 'dp-slider-title' }, t('persistent')),
+            h('span', { className: 'dp-slider-title' }, modeLabel),
             h('small', null, t(catalogError ? 'catalogError' : 'modeOnly')))
           : hasTrack ? h('div', {
             ref: trackRef, className: 'dp-slider-track', role: 'slider', tabIndex: rootDisabled ? -1 : 0,
-            'aria-label': t('label'), 'aria-valuemin': 0,
+            'aria-label': t('label'), 'aria-valuemin': 0, 'aria-description': hint || undefined, title: hint,
             'aria-valuetext': badge,
             'aria-disabled': rootDisabled, 'aria-valuemax': efforts.length - 1, 'aria-valuenow': Math.max(0, stopIndex),
             'data-pending': pendingKey !== null, 'data-auto': preview === AUTO,
@@ -478,15 +626,25 @@ window.__ModuleLoader__.load({
             h('div', { className: 'dp-slider-thumb', 'aria-hidden': true }, h('i'), h('i'), h('i'))))
           : h('button', {
             ...buttonProps, role: 'menuitemradio', className: 'dp-slider-auto dp-slider-single',
+            title: [efforts[0].name, hint].filter(Boolean).join(' · '),
             'aria-checked': stopIndex === 0, onClick: () => void commit(`tier:${efforts[0].id}`),
           }, efforts[0].name),
-          h('button', {
-            ...buttonProps, role: 'switch', className: 'dp-slider-infinity',
-            'data-active': persistentOn ? 'true' : undefined,
-            'aria-label': t('persistent'), 'aria-checked': persistentOn,
+          canReadMode && persistentReady ? h('button', {
+            ...buttonProps, ref: switchRef, role: 'switch', className: 'dp-slider-infinity',
+            'data-active': persistentOn ? 'true' : undefined, title: modeHint,
+            'aria-label': t('persistent'), 'aria-checked': persistentOn, 'aria-description': modeHint,
             onClick: () => void commit(persistentOn ? currentKey : PERSISTENT),
-          }, '∞')),
-        error ? h('div', { className: 'dp-slider-status', role: 'status' }, error) : null);
+          }, '∞') : null) : null,
+        canReadMode && (persistentOn === null || retrying) && !waiting ? h('button', {
+          ...buttonProps, role: 'menuitem', className: 'dp-slider-retry', 'aria-disabled': rootDisabled || retrying,
+          onClick: () => {
+            if (rootDisabled || retrying) return;
+            restoreFocus.current = true;
+            setFeedback(null);
+            retryStatus();
+          },
+        }, t(retrying ? 'loading' : 'statusRetry')) : null,
+        notice ? h('div', { className: 'dp-slider-status', role: 'status', 'data-saving': saving || waiting }, notice) : null);
     }
 
     function ThinkShiftEntry(props) {
@@ -509,6 +667,12 @@ window.__ModuleLoader__.load({
       inject: ['slots', 'locale', 'remote', 'remote.models', 'remote.session', 'remote.subagents', 'remote.commands'],
       apply(ctx) {
         remote = ctx.remote;
+        modelDirectories = ctx.get?.('modelDirectories');
+        remote.$on?.('commands/change', () => {
+          if (typeof remote.commands.list !== 'function') return;
+          statusReads.clear();
+          for (const refresh of modeObservers) refresh();
+        });
         ctx.effect(() => ctx.locale.register(NS, dictionaries), 'dsh-persistent: dictionaries');
         ctx.slots.inject('conversation.chat.commandview', () => ctx.slots.register({
           name: 'conversation.chat.commandview',

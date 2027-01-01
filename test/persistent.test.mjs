@@ -46,7 +46,7 @@ function makeHarness() {
 
 function makeAgent(id) {
   const agent = { id, inbox: { nextStep: [], nextTurn: [] }, masked: false };
-  agent.ctx = { tools: { restrict() { agent.masked = true; return () => { agent.masked = false; }; } } };
+  agent.ctx = { get() {}, tools: { restrict() { agent.masked = true; return () => { agent.masked = false; }; } } };
   return agent;
 }
 
@@ -66,6 +66,8 @@ test('Persistent command enables prompt/tools and off wakes sleep', { skip }, as
   const timeTool = harness.registry.get('persistent_time', agent);
   const sleepTool = harness.registry.get('persistent_sleep', agent);
   assert.ok(timeTool && sleepTool);
+  assert.match(sleepTool.parameters.properties.duration_ms.description, /run_code.*timeoutMs/);
+  assert.match(sleepTool.parameters.properties.duration_ms.description, /43200000/);
   assert.match(await timeTool.execute({}, { agent, signal: new AbortController().signal }), /Task deadline:/);
 
   const waiting = sleepTool.execute({ duration_ms: 5_000 }, { agent, signal: new AbortController().signal });

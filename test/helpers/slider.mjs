@@ -11,7 +11,10 @@ export function slider(t, { on = false, tier = 'low' } = {}) {
   const calls = [];
   const model = { id: 'model', reasoning: { efforts: ['low', 'medium', 'max'].map(id => ({ id, name: id })) } };
   const selection = { provider: 'provider', model: model.id, reasoningEffort: tier };
+  const directories = {};
+  let commandsChanged;
   const remote = {
+    $on(name, fn) { if (name === 'commands/change') commandsChanged = fn; },
     models: { catalog: async () => ({ ok: true, value: { groups: [{ id: selection.provider, models: [model] }] } }) },
     session: { selectModel: async request => {
       calls.push(`select ${request.reasoningEffort}`);
@@ -67,7 +70,7 @@ export function slider(t, { on = false, tier = 'low' } = {}) {
   };
   runInNewContext(source, { window, Error, setTimeout, clearTimeout,
     requestAnimationFrame: fn => setTimeout(fn, 16), cancelAnimationFrame: clearTimeout }, { filename: 'client.js' });
-  plugin.apply({ remote, effect() {}, slots: {
+  plugin.apply({ remote, get: key => key === 'modelDirectories' ? directories : undefined, effect() {}, slots: {
     inject: (_, fn) => fn(), register(def, entry) {
       if (def.name === 'conversation.input.model.options') component = entry(props).children.at(-1).type;
       if (def.name === 'conversation.chat.commandview') commandView = entry;
@@ -104,6 +107,7 @@ export function slider(t, { on = false, tier = 'low' } = {}) {
   const event = { currentTarget: track, button: 0, pointerId: 1, preventDefault() {}, stopPropagation() {} };
   return {
     calls, remote, props, selection, track, find, render, close, commandView,
+    directories, commandsChanged: () => commandsChanged(),
     setMode(value) { on = value; },
     async flush() {
       // A catalog response can start a second request in the next effect.

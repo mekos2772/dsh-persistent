@@ -59,8 +59,17 @@ async function runtime(t, allow) {
   const { agent } = await ctx.agents.create({
     sessionId: 'offline-session', agentOptions: { provider: 'local', model: 'plain' },
   });
+  const commandEvents = [];
+  ctx.on('session/event', (_, e) => {
+    if (e.type.startsWith('command/')) commandEvents.push(e.type);
+  }, { global: true });
   return {
     agent,
+    commandEvents,
+    descriptor: (target = agent) => ctx.commands.list(target).find(c => c.name === 'persistent'),
+    createOther: async () => (await ctx.agents.create({
+      sessionId: 'other-session', agentOptions: { provider: 'local', model: 'plain' },
+    })).agent,
     async command(action) {
       const execution = await ctx.commands.execute(agent, `/persistent ${action}`, [], new AbortController().signal);
       assert.equal(execution?.result.kind, 'success', execution?.result.text);
@@ -80,6 +89,20 @@ async function runtime(t, allow) {
 const names = request => (request.tools ?? []).map(tool => tool.name).sort();
 const text = message => message.content.map(block => block.text).join('\n');
 const latest = (request, role) => text(request.messages.findLast(message => message.role === role));
+
+test('read-only mode discovery is scoped, reversible, and writes no history', { skip }, async t => {
+  const app = await runtime(t);
+  const other = await app.createOther();
+  assert.equal(app.descriptor().definitionId, 'dsh-persistent:off');
+  assert.deepEqual(app.commandEvents, []);
+  await app.command('on');
+  await app.command('on');
+  assert.equal(app.descriptor().definitionId, 'dsh-persistent:on');
+  assert.equal(app.descriptor(other).definitionId, 'dsh-persistent:off');
+  await app.command('off');
+  assert.equal(app.descriptor().definitionId, 'dsh-persistent:off');
+  assert.deepEqual(app.commandEvents, Array(3).fill(['command/run', 'command/done']).flat());
+});
 
 test('DSH delivers Persistent across model changes, executes tools and retracts it on off', { skip }, async t => {
   const app = await runtime(t);

@@ -32,7 +32,8 @@ test('unknown mode keeps the native menu available and allows retry', async t =>
   const execute = ui.remote.commands.execute;
   ui.remote.commands.execute = async () => ({ ok: true, value: { result: { text: 'unexpected response' } } });
   await ui.open();
-  assert.equal(ui.find('dp-slider'), undefined);
+  assert.ok(ui.find('dp-slider-track'));
+  assert.equal(ui.find('dp-slider-infinity'), undefined);
   ui.remote.commands.execute = execute;
   assert.equal(ui.find('dp-slider-retry').props.role, 'menuitem');
   ui.find('dp-slider-retry').props.onClick();
@@ -54,8 +55,11 @@ test('switching session does not let the previous state control the new one', as
 
 test('read-only children do not query mode or expose selection controls', async t => {
   const ui = slider(t);
+  let reads = 0;
+  ui.remote.models.catalog = async () => { reads++; return { ok: false }; };
   ui.props.useSession = select => select({ subagent: { address: { mode: 'one-shot' } } });
   await ui.open();
+  assert.equal(reads, 0);
   assert.equal(ui.find('dp-slider'), undefined);
   assert.deepEqual(ui.calls, []);
 });
@@ -69,11 +73,12 @@ test('continuable children select only through their own host route', async t =>
     return { ok: true };
   } };
   await ui.open();
-  ui.infinity();
-  await ui.flush();
-  assert.deepEqual(ui.calls, ['status', {
+  assert.equal(ui.find('dp-slider-infinity'), undefined);
+  ui.key('End');
+  await ui.tick(400);
+  assert.deepEqual(ui.calls, [{
     childSessionId: 'a', provider: 'provider', model: 'model', reasoningEffort: 'max',
-  }, 'on']);
+  }]);
 });
 
 test('a malformed mode confirmation triggers a fresh read instead of lighting the switch', async t => {

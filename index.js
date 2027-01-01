@@ -39,13 +39,20 @@ export function apply(ctx) {
   function enableTools(agent) {
     if (masks.has(agent)) return;
     const restore = agent.ctx.tools.restrict({ deny: [ASK_TOOL] });
+    let unregister;
     try {
       registry.set(agent, [TIME_TOOL, SLEEP_TOOL]);
+      // The active /persistent definition shadows the global one for this Agent
+      // only. commands.list can then report the switch without a command/run.
+      unregister = agent.ctx.get('commands')?.register(commandDefinition(true));
     } catch (error) {
+      registry.set(agent, []);
       restore();
       throw error;
     }
-    masks.set(agent, restore);
+    masks.set(agent, () => {
+      try { unregister?.(); } finally { restore(); }
+    });
   }
 
   function disableTools(agent) {
@@ -125,7 +132,7 @@ export function apply(ctx) {
       duration_ms: {
         type: 'integer',
         required: true,
-        description: `Milliseconds to wait: 1–${MAX_SLEEP_MS} (at most 12 hours).`,
+        description: `Milliseconds: 1–${MAX_SLEEP_MS} (native limit: 12 hours). Inside run_code, stay below its remaining timeoutMs including overhead; the outer deadline cancels this wait.`,
       },
     },
     timeoutMs: SLEEP_TIMEOUT_MS,
@@ -213,15 +220,19 @@ export function apply(ctx) {
     if (states.has(session.id)) states.set(session.id, createState(Date.now()));
   }, { global: true });
 
-  ctx.inject(['commands'], commandCtx => {
-    commandCtx.commands.register({
-      definitionId: 'dsh-persistent',
+  function commandDefinition(active) {
+    return {
+      definitionId: active ? 'dsh-persistent:on' : 'dsh-persistent:off',
       name: 'persistent',
-      description: '开启或关闭 Persistent work（同回合持续推进、时间工具、隐藏提问）',
+      description: active ? '关闭持续工作（当前已开启）或查看预算' : '开启持续工作（当前已关闭）或查看状态',
       input: { hint: '[on|off|status]' },
       recordInput: false,
       handler: ({ agent, rawInput }) => runCommand(agent, rawInput),
-    });
+    };
+  }
+
+  ctx.inject(['commands'], commandCtx => {
+    commandCtx.commands.register(commandDefinition(false));
   });
 
   ctx.effect(() => () => {
